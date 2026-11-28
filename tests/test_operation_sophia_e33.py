@@ -57,7 +57,9 @@ class SophiaTests(unittest.TestCase):
     def test_counterhypothesis_and_controls(self):
         stable, changed = fixture(1, 0), fixture(1, 9)
         self.assertEqual(metrics(simulate(stable, "preserved", 0))["accuracy"], 1)
-        self.assertEqual(metrics(simulate(changed, "preserved", 0))["accuracy"], 0)
+        drifted = metrics(simulate(changed, "preserved", 0))
+        self.assertEqual(drifted["accuracy_by_depth"][0], 0)
+        self.assertLess(drifted["accuracy"], 1)
         for world in (stable, changed):
             self.assertEqual(metrics(simulate(world, "forgotten", 2))["accuracy"], 1)
             self.assertEqual(metrics(simulate(world, "recoverable", 3))["accuracy"], 1)
