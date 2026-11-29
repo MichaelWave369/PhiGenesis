@@ -1,0 +1,56 @@
+name: Interconnected Genesis crucible
+on:
+  pull_request:
+    paths:
+      - 'experiments/operation_crucible_e41.py'
+      - 'experiments/operation_henosis_e39.py'
+      - 'experiments/operation_nous_e38.py'
+      - 'experiments/operation_aletheia_e37.py'
+      - 'experiments/operation_logos_e36.py'
+      - 'tests/test_operation_crucible_e41.py'
+      - '.github/workflows/operation-crucible-e41.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  crucible:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_operation_crucible_e41.py -v
+      - name: Execute held-out spatial comparisons
+        run: |
+          mkdir -p crucible-output
+          python -m experiments.operation_crucible_e41 --seeds 9 --rewires 3 > crucible-output/results.json
+          git rev-parse HEAD > crucible-output/git-head.txt
+      - name: Summarize seed-level topology contrasts
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = json.loads(Path("crucible-output/results.json").read_text())
+          lines = ["## E4.1 topology robustness", "",
+                   "Tile minus mean degree-matched rewires; descriptive, not significance tests.", "",
+                   "| Regime | Placement | Policy | Net delta | Correct-rate delta | Net W/T/L |",
+                   "|---|---|---|---:|---:|---|"]
+          for row in result["summaries"]:
+              n, c = row["contrasts"]["mean_net"], row["contrasts"]["correct_rate"]
+              lines.append(f"| {row['regime']} | {row['placement']} | {row['policy']} | {n['mean_delta']:.6f} | {c['mean_delta']:.6f} | {n['tile_wins']}/{n['ties']}/{n['tile_losses']} |")
+          report = "\n".join(lines) + "\n"
+          Path("crucible-output/summary.md").write_text(report, encoding="utf-8")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(report)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spatial-crucible-${{ github.run_id }}-${{ github.run_attempt }}
+          path: crucible-output/
+          if-no-files-found: error
+          retention-days: 30
