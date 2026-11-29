@@ -1,0 +1,72 @@
+name: Interconnected Genesis convergence
+on:
+  pull_request:
+    paths:
+      - 'experiments/**'
+      - 'tests/test_operation_convergence_e44.py'
+      - '.github/workflows/operation-convergence-e44.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  convergence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: MichaelWave369/PhiMemory9
+          ref: d897308cb0af166bda9c897eac6ed03d8958577d
+          path: dependencies/convergence-memory
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: MichaelWave369/PhiOS
+          ref: ecc8b4c8eec04f8d00042eb5a8fe7a5554ef237c
+          path: dependencies/convergence-phios
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify pinned native dependencies
+        run: |
+          test "$(git -C dependencies/convergence-memory rev-parse HEAD)" = d897308cb0af166bda9c897eac6ed03d8958577d
+          test "$(git -C dependencies/convergence-phios rev-parse HEAD)" = ecc8b4c8eec04f8d00042eb5a8fe7a5554ef237c
+          echo "PYTHONPATH=${{ github.workspace }}/dependencies/convergence-memory/src:${{ github.workspace }}/dependencies/convergence-phios" >> "$GITHUB_ENV"
+      - name: Require native imports and test boundaries
+        run: |
+          python -c "from phimemory9.living_store import LivingStore; from phios.spine.gate import PermissionGate; from phios.spine.effects import EffectBoundaryPolicy"
+          python -m unittest discover -s tests -p test_operation_convergence_e44.py -v
+      - name: Execute native convergence witness
+        run: |
+          mkdir -p convergence-output
+          python -m experiments.operation_convergence_e44 > convergence-output/receipt.json
+          git rev-parse HEAD > convergence-output/genesis-head.txt
+          git -C dependencies/convergence-memory rev-parse HEAD > convergence-output/memory-head.txt
+          git -C dependencies/convergence-phios rev-parse HEAD > convergence-output/phios-head.txt
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          d = json.loads(Path("convergence-output/receipt.json").read_text())
+          assert d["status"] == "HELD" and d["authority"] == "NONE"
+          assert d["executor_entered"] is False
+          lines = ["## E4.4 Convergence", "", "Native continuity and permission-boundary witness completed.",
+                   "", "Production state: HELD. Authority: NONE. No executor invoked.", "",
+                   "| Request | Permission | Effect classification |", "|---|---|---|"]
+          for row in d["decisions"]:
+              lines.append(f"| {row['request']} | DENIED | {row['effects']['status']} |")
+          lines += ["", "Three adversarial effect declarations blocked. No independent evidence attestation.",
+                    "See receipt for explicit integration scope and deferred components."]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("\n".join(lines) + "\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: convergence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: convergence-output/
+          if-no-files-found: error
+          retention-days: 30
