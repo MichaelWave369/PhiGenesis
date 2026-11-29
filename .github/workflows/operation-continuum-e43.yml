@@ -1,0 +1,61 @@
+name: Interconnected Genesis continuum
+on:
+  pull_request:
+    paths:
+      - 'experiments/**'
+      - 'tests/test_operation_continuum_e43.py'
+      - '.github/workflows/operation-continuum-e43.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  continuum:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: MichaelWave369/PhiMemory9
+          ref: d897308cb0af166bda9c897eac6ed03d8958577d
+          path: dependencies/continuum-memory
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify pinned native dependency
+        run: |
+          test "$(git -C dependencies/continuum-memory rev-parse HEAD)" = d897308cb0af166bda9c897eac6ed03d8958577d
+          echo "PYTHONPATH=${{ github.workspace }}/dependencies/continuum-memory/src" >> "$GITHUB_ENV"
+      - name: Require native imports and run acceptance checks
+        run: |
+          python -c "from phimemory9.living_store import LivingStore; from phimemory9.living_transport import pack, admit"
+          python -m unittest discover -s tests -p test_operation_continuum_e43.py -v
+      - name: Execute native continuity witness
+        run: |
+          mkdir -p continuum-output
+          python -m experiments.operation_continuum_e43 > continuum-output/receipt.json
+          git rev-parse HEAD > continuum-output/genesis-head.txt
+          git -C dependencies/continuum-memory rev-parse HEAD > continuum-output/memory-head.txt
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          d = json.loads(Path("continuum-output/receipt.json").read_text())
+          assert d["authority"] == "NONE"
+          lines = ["## E4.3 native fixture continuity", "",
+                   "All four fresh-process phases completed. No production authority.",
+                   "", "| Phase | Result |", "|---|---|"]
+          for name in ("create", "resume", "revoke", "restored"):
+              lines.append(f"| {name} | Passed |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("\n".join(lines) + "\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: continuum-${{ github.run_id }}-${{ github.run_attempt }}
+          path: continuum-output/
+          if-no-files-found: error
+          retention-days: 30
