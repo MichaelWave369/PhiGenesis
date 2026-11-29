@@ -1,0 +1,59 @@
+name: Interconnected Genesis emergence
+on:
+  pull_request:
+    paths:
+      - 'experiments/**'
+      - 'tests/test_operation_emergence_e50.py'
+      - '.github/workflows/operation-emergence-e50.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  emergence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_operation_emergence_e50.py -v
+      - name: Execute and replay benchmark
+        run: |
+          mkdir -p emergence-output
+          python -m experiments.operation_emergence_e50 --seeds 9 > emergence-output/results.json
+          python -m experiments.operation_emergence_e50 --seeds 9 > emergence-replay.json
+          cmp emergence-output/results.json emergence-replay.json
+          git rev-parse HEAD > emergence-output/git-head.txt
+      - name: Preserve matched comparison summary
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from statistics import mean
+          d = json.loads(Path("emergence-output/results.json").read_text())
+          lines = ["## E5.0 bounded relationship discovery", "",
+                   "Descriptive simulated contrasts: adaptive minus baseline.", "",
+                   "| Regime | Baseline | Correct-rate delta | Net delta | Correct W/T/L |",
+                   "|---|---|---:|---:|---|"]
+          for regime in sorted({r["regime"] for r in d["paired"]}):
+              rows = [r["metrics"] for r in d["paired"] if r["regime"] == regime]
+              for base in ("local", "fixed", "random"):
+                  c = [r["adaptive"]["correct_rate"]-r[base]["correct_rate"] for r in rows]
+                  n = [r["adaptive"]["mean_net"]-r[base]["mean_net"] for r in rows]
+                  w, t, l = sum(v>1e-12 for v in c), sum(abs(v)<=1e-12 for v in c), sum(v < -1e-12 for v in c)
+                  lines.append(f"| {regime} | {base} | {mean(c):.6f} | {mean(n):.6f} | {w}/{t}/{l} |")
+          report = "\n".join(lines) + "\n"
+          Path("emergence-output/summary.md").write_text(report, encoding="utf-8")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write(report)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emergence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: emergence-output/
+          if-no-files-found: error
+          retention-days: 30
