@@ -70,9 +70,10 @@ def phase(stage, root):
             policy = store.set_policy(1)
             for gid, observation, parents in ((PARENT, parent, []), (CHILD, child, [PARENT])):
                 native = ":".join(map(str, observation.identity))
+                # Fact denotes the recorded synthetic observation, not its truth as a rule.
                 metadata = dict(gene_id=gid, project="demo", privacy="public",
-                                consent="ask_first", repair="clean", confidence="low",
-                                claim="hypothesis", source_refs=["fixture:symbiosis:" + native],
+                                consent="ask_first", repair="clean", confidence="high",
+                                claim="fact", source_refs=["fixture:symbiosis:" + native],
                                 activate=["research"], suppress=[])
                 token = MemoryToken("fixture:token:" + native, "synthetic",
                                     "fixture:symbiosis", native, "fixture:e42")
@@ -135,8 +136,10 @@ def run():
         root = Path(tmp)
         def child(stage):
             result = subprocess.run([sys.executable, "-m", MODULE, "--phase", stage,
-                                     "--fixture", str(root)], env=env, check=True,
+                                     "--fixture", str(root)], env=env,
                                     capture_output=True, text=True, timeout=60)
+            if result.returncode:
+                raise RuntimeError(f"fixture phase {stage} failed: {result.stderr}")
             return json.loads(result.stdout)
         created = child("create")
         resumed = child("resume")
