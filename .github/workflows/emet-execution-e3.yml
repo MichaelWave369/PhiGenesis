@@ -1,0 +1,25 @@
+name: EMET execution coverage E3
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/checkout@v4
+        with:
+          repository: MichaelWave369/NBGPocketMesh
+          ref: 0687f10970989194d4af554d9b189c7ce8a1ad15
+          path: dependencies/emet-mesh
+          persist-credentials: false
+      - run: node --test tests/emet/execution-coverage.test.mjs
+        env:
+          EMET_MESH_ROOT: ${{ github.workspace }}/dependencies/emet-mesh
