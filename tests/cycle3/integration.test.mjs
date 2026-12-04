@@ -12,6 +12,7 @@ import {inspect,fullArtifact} from '../../runtime/cycle3/session.mjs';
 
 const configPath=process.env.PHIGENESIS_CYCLE3_CONFIG;
 const cli=fileURLToPath(new URL('../../runtime/cycle3/cli.mjs',import.meta.url));
+const exporter=fileURLToPath(new URL('../../runtime/cycle3/export-phivital.mjs',import.meta.url));
 const crash=fileURLToPath(new URL('./crash-child.mjs',import.meta.url));
 const cwd=resolve(fileURLToPath(new URL('../..',import.meta.url)));
 test('actual Node/SQLite/PhiOS lifecycle, cold recovery and manipulation controls',
@@ -24,6 +25,24 @@ test('actual Node/SQLite/PhiOS lifecycle, cold recovery and manipulation control
     const p=spawnSync(process.execPath,[cli,...args],{cwd,env:childEnv,encoding:'utf8',timeout:30000,maxBuffer:1000000});
     if(ok)assert.equal(p.status,0,p.stderr);else assert.notEqual(p.status,0);
     return p.status===0 ? JSON.parse(p.stdout) : JSON.parse(p.stderr);
+  }
+  function exportWitness(dir,{pin,ok=true,keyOverride}={}){
+    const childEnv={...env};
+    if(pin!==undefined)childEnv.PHIGENESIS_EXPECTED_MAC=pin;
+    if(keyOverride!==undefined)childEnv.PHIGENESIS_CHECKPOINT_KEY=keyOverride;
+    const p=spawnSync(process.execPath,[exporter,dir,'external-genesis'],{cwd,env:childEnv,encoding:'utf8',timeout:30000,maxBuffer:1000000});
+    if(!ok){assert.notEqual(p.status,0);assert.equal(p.stdout,'');return;}
+    assert.equal(p.status,0,p.stderr);
+    const w=JSON.parse(p.stdout),o=w.envelope.observation;
+    assert.equal(w.authority,'NONE');assert.equal(w.release,'BLOCKED');
+    assert.equal(w.envelope.adapter,'phigenesis');assert.equal(o.evidence_class,'SELF_REPORTED');
+    assert.equal(o.entity,'external-genesis');assert.equal(o.session,w.session);
+    assert.equal(o.sequence,w.sequence);assert.equal(o.vital,'cognitive.identity');
+    assert.equal(o.unit,'ratio');assert.equal(o.value,pin===undefined?null:1);
+    assert.equal(o.quality,pin===undefined?'UNVERIFIED':'GOOD');
+    assert.ok(!p.stdout.includes(childEnv.PHIGENESIS_CHECKPOINT_KEY));
+    assert.ok(!p.stdout.includes(dir));
+    return w;
   }
   function init(name){const dir=join(base,name);call(['init',dir,configPath]);return dir;}
   function sql(dir,statement){
@@ -82,6 +101,23 @@ test('actual Node/SQLite/PhiOS lifecycle, cold recovery and manipulation control
       assert.deepEqual(readFileSync(join(first,'draft.sqlite3')),db);
       call(['inspect',first],{ok:false,pin:'0'.repeat(64)});
     });
+    await t.test('PhiVital native exporter preserves two cold reads, uncertainty and pin refusal',()=>{
+      const journal=readFileSync(join(first,'research.journal')),db=readFileSync(join(first,'draft.sqlite3'));
+      const a=exportWitness(first,{pin:finalA.head}),b=exportWitness(first,{pin:finalA.head});
+      const unpinned=exportWitness(first);
+      assert.equal(a.session,finalA.session);assert.equal(a.sequence,finalA.journal.records);
+      assert.equal(a.status,'COMPLETED_RESEARCH_ONLY');assert.equal(a.pending,null);
+      assert.deepEqual(a.totals,finalA.totals);
+      assert.equal(a.envelope.observation.id,b.envelope.observation.id);
+      assert.equal(a.envelope.observation.evidence_id,b.envelope.observation.evidence_id);
+      assert.deepEqual(a.totals,b.totals);
+      assert.equal(unpinned.envelope.observation.value,null);
+      exportWitness(first,{pin:'0'.repeat(64),ok:false});
+      exportWitness(first,{keyOverride:randomBytes(32).toString('hex'),ok:false});
+      assert.deepEqual(readFileSync(join(first,'research.journal')),journal);
+      assert.deepEqual(readFileSync(join(first,'draft.sqlite3')),db);
+      assert.equal(fullArtifact(first,key,'replay').permission.allowed,false);
+    });
     await t.test('session policy/config drift is refused before a new reservation',()=>{
       const dir=join(base,'config-drift');cpSync(first,dir,{recursive:true});
       const path=join(dir,'config.json'),c=JSON.parse(readFileSync(path,'utf8'));
@@ -108,6 +144,11 @@ test('actual Node/SQLite/PhiOS lifecycle, cold recovery and manipulation control
       const dir=init('kill-reserved');await killAt(dir,'reserved');
       const a=call(['inspect',dir]),b=call(['inspect',dir]);assert.deepEqual(a,b);
       assert.equal(a.pending.started,false);assert.equal(a.totals.open.workerCalls,1);
+      const before=readFileSync(join(dir,'research.journal'));
+      const w=exportWitness(dir,{pin:a.head});
+      assert.equal(w.pending.started,false);assert.equal(w.totals.open.workerCalls,1);
+      assert.equal(w.totals.uncertain.workerCalls,0);assert.equal(w.totals.measured.workerCalls,0);
+      assert.deepEqual(readFileSync(join(dir,'research.journal')),before);
       call(['next',dir],{ok:false});
       const done=call(['abandon',dir,'killed before start']);assert.equal(done.totals.unused.workerCalls,1);
       assert.deepEqual(done.totals.uncertain.workerCalls,0);call(['next',dir],{ok:false});
@@ -115,6 +156,12 @@ test('actual Node/SQLite/PhiOS lifecycle, cold recovery and manipulation control
     await t.test('actual process kill after start requires explicit stale-lock recovery',async()=>{
       const dir=init('kill-start');call(['reserve',dir]);await killAt(dir,'start');
       const a=call(['inspect',dir]);assert.equal(a.pending.started,true);assert.ok(a.lock);
+      const journal=readFileSync(join(dir,'research.journal')),lock=readFileSync(join(dir,'writer.lock'));
+      const w=exportWitness(dir,{pin:a.head});
+      assert.equal(w.pending.started,true);assert.equal(w.totals.uncertain.workerCalls,1);
+      assert.equal(w.totals.measured.workerCalls,0);assert.equal(w.totals.open.workerCalls,0);
+      assert.deepEqual(readFileSync(join(dir,'research.journal')),journal);
+      assert.deepEqual(readFileSync(join(dir,'writer.lock')),lock);
       call(['start',dir],{ok:false});call(['unlock',dir,'0'.repeat(64)],{ok:false});
       call(['unlock',dir,a.lock.sha256]);
       const done=call(['abandon',dir,'killed after durable start']);
@@ -126,6 +173,10 @@ test('actual Node/SQLite/PhiOS lifecycle, cold recovery and manipulation control
       const db=readFileSync(join(dir,'draft.sqlite3')),a=call(['inspect',dir]),b=call(['inspect',dir]);
       assert.deepEqual(a,b);assert.equal(a.pending.stage,'plan');assert.equal(a.next,3);
       assert.equal(a.totals.measured.sqlStatements,0);assert.equal(a.totals.uncertain.sqlStatements,BUDGET.sqlStatements);
+      const w=exportWitness(dir,{pin:a.head});
+      assert.equal(w.totals.measured.sqlStatements,0);
+      assert.equal(w.totals.uncertain.sqlStatements,BUDGET.sqlStatements);
+      assert.deepEqual(readFileSync(join(dir,'draft.sqlite3')),db);
       call(['unlock',dir,a.lock.sha256]);call(['start',dir],{ok:false});call(['next',dir],{ok:false});
       const done=call(['abandon',dir,'completed unrecorded draft quarantined']);
       call(['abandon',dir,'idempotent recovery']);call(['next',dir],{ok:false});
